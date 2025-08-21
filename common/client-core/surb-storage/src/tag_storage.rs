@@ -53,6 +53,7 @@ impl UsedSenderTags {
     }
 
     pub fn try_get_existing(&self, recipient: &Recipient) -> Option<AnonymousSenderTag> {
+
         self.inner
             .data
             .get(&recipient.to_bytes())
@@ -60,6 +61,7 @@ impl UsedSenderTags {
     }
 
     pub fn exists(&self, recipient: &Recipient) -> bool {
+
         self.inner.data.contains_key(&recipient.to_bytes())
     }
 }

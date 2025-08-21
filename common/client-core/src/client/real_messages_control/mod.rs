@@ -38,7 +38,8 @@ use std::sync::Arc;
 pub(crate) use acknowledgement_control::{AckActionSender, Action};
 
 pub(crate) mod acknowledgement_control;
-pub(crate) mod message_handler;
+pub mod message_handler;
+
 pub(crate) mod real_traffic_stream;
 
 // TODO: ack_key and self_recipient shouldn't really be part of this config
@@ -201,7 +202,6 @@ impl RealMessagesController<OsRng> {
             reply_controller_receiver,
             task_client.fork("reply_controller"),
         );
-
         let out_queue_control = OutQueueControl::new(
             out_queue_config,
             rng,

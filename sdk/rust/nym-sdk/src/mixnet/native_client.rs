@@ -32,7 +32,7 @@ pub struct MixnetClient {
     /// The nym address of this connected client.
     pub(crate) nym_address: Recipient,
 
-    pub(crate) identity_keys: Arc<ed25519::KeyPair>,
+    pub identity_keys: Arc<ed25519::KeyPair>,
 
     /// Input to the client from the users perspective. This can be either data to send or control
     /// messages.
@@ -205,6 +205,7 @@ impl MixnetClient {
     {
         while let Some(msgs) = self.wait_for_messages().await {
             for msg in msgs {
+                        println!("on_messages executed");
                 fun(msg)
             }
         }
@@ -285,13 +286,17 @@ impl Stream for MixnetClient {
     type Item = ReconstructedMessage;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        println!("stream2");
         if let Some(next) = self._buffered.pop() {
             cx.waker().wake_by_ref();
             return Poll::Ready(Some(next));
         }
+        println!("stream");
         match ready!(Pin::new(&mut self.reconstructed_receiver).poll_next(cx)) {
             None => Poll::Ready(None),
             Some(mut msgs) => {
+                        println!("stream2");
+
                 // the vector itself should never be empty
                 if let Some(next) = msgs.pop() {
                     // there's more than a single message - buffer them and wake the waker

@@ -51,6 +51,7 @@ enum SinkDestination {
 
 impl MixnetMessageSinkTranslator for DefaultMixnetMessageSinkTranslator {
     fn to_input_message(&self, bytes: &[u8]) -> Result<InputMessage, Error> {
+		println!("to_input_message called with {} bytes", bytes.len());
         let bytes = bytes.to_vec();
         match &self.destination {
             SinkDestination::Recipient { recipient, surbs } => match surbs {
@@ -121,7 +122,9 @@ impl MixnetMessageSink<DefaultMixnetMessageSinkTranslator> {
             lane: TransmissionLane::General,
             packet_type: None,
         };
+		println!("to_input_message called with");
         Self::new_with_custom_translator(mixnet_client_sender, translator)
+
     }
 
     /// Creates a new MixnetMessageSink that sends messages to a recipient with the provided SURBs.
@@ -139,7 +142,9 @@ impl MixnetMessageSink<DefaultMixnetMessageSinkTranslator> {
             lane: TransmissionLane::General,
             packet_type: None,
         };
+		println!("to_input_message called with22");
         Self::new_with_custom_translator(mixnet_client_sender, translator)
+
     }
 }
 

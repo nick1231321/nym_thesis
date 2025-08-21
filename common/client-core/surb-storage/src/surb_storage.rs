@@ -10,11 +10,66 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use time::OffsetDateTime;
+use once_cell::sync::Lazy;
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub struct ReceivedReplySurbsMap {
     inner: Arc<ReceivedReplySurbsMapInner>,
 }
+
+/*
+//This will hold the SURB of an anonymous service, and the hash of the MAC signed with the private key of the service
+#[derive(Debug)]
+pub struct SurbWithMac {
+   pub surb: ReplySurb,
+   pub mac: Vec<u8>, // You can replace Vec<u8> with a specific MAC type if you're using a crypto crate
+}
+
+static ANONYMOUS_SURB_MAP: Lazy<Mutex<HashMap<AnonymousSenderTag, Vec<SurbWithMac>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Debug, Clone)]
+pub struct ReceivedReplySurbsMap {
+    inner: Arc<ReceivedReplySurbsMapInner>,
+}
+pub fn AnonymousServiceImplementation_put(tag: AnonymousSenderTag, surbs: Vec<SurbWithMac>) {
+    println!("Inserting surbs for {}, length {}.",tag,surbs.len());
+    let mut map = ANONYMOUS_SURB_MAP.lock().unwrap();
+    map.insert(tag, surbs);
+}
+pub fn AnonymousServiceImplementation_take(tag: &AnonymousSenderTag) -> Option<Vec<SurbWithMac>> {
+    let mut map = ANONYMOUS_SURB_MAP.lock().unwrap();
+    map.remove(tag)
+}
+pub fn AnonymousServiceImplementation_count(tag: &AnonymousSenderTag) -> usize {
+    let map = ANONYMOUS_SURB_MAP.lock().unwrap();
+    map.get(tag).map(|v| v.len()).unwrap_or(0)
+}
+pub fn AnonymousServiceImplementation_extract(
+    tag: &AnonymousSenderTag,
+    count: usize,
+) -> Option<Vec<SurbWithMac>> {
+    let mut map = ANONYMOUS_SURB_MAP.lock().unwrap();
+
+    let entry = map.get_mut(tag)?;
+
+    if entry.len() < count {
+        return None;
+    }
+
+    // Drain the requested amount from the front
+    let extracted = entry.drain(..count).collect::<Vec<SurbWithMac>>();
+
+    // Clean up if empty
+    if entry.is_empty() {
+        map.remove(tag);
+    }
+
+    Some(extracted)
+}
+*/
 
 #[derive(Debug)]
 struct ReceivedReplySurbsMapInner {
@@ -58,6 +113,7 @@ impl ReceivedReplySurbsMap {
     }
 
     pub fn remove(&self, target: &AnonymousSenderTag) {
+
         self.inner.data.remove(target);
     }
 
@@ -176,12 +232,16 @@ impl ReceivedReplySurbsMap {
         target: &AnonymousSenderTag,
         surbs: I,
     ) {
+        println!("Inserted");
         if let Some(mut existing_data) = self.inner.data.get_mut(target) {
             existing_data.insert_reply_surbs(surbs)
         } else {
             let new_entry = ReceivedReplySurbs::new(surbs.into_iter().collect());
             self.inner.data.insert(*target, new_entry);
         }
+            let current_size = self.inner.data.len();
+    println!("Current DashMap size: {}", current_size);
+
     }
 }
 
@@ -266,10 +326,14 @@ impl ReceivedReplySurbs {
 
     // realistically we're always going to be getting multiple surbs at once
     pub fn insert_reply_surbs<I: IntoIterator<Item = ReplySurb>>(&mut self, surbs: I) {
+
         let mut v = surbs.into_iter().collect::<VecDeque<_>>();
         trace!("storing {} surbs in the storage", v.len());
+        println!("storing {} surbs in the storage", v.len());
+
         self.data.append(&mut v);
         self.surbs_last_received_at_timestamp = OffsetDateTime::now_utc().unix_timestamp();
         trace!("we now have {} surbs!", self.data.len());
+
     }
 }

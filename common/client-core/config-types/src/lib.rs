@@ -47,6 +47,7 @@ const DEFAULT_COVER_TRAFFIC_PRIMARY_SIZE_RATIO: f64 = 0.70;
 const DEFAULT_MINIMUM_REPLY_SURB_STORAGE_THRESHOLD: usize = 10;
 const DEFAULT_MAXIMUM_REPLY_SURB_STORAGE_THRESHOLD: usize = 200;
 const DEFAULT_MINIMUM_REPLY_SURB_THRESHOLD_BUFFER: usize = 0;
+const DEFAULT_NUMBER_OF_ANONYMOUS_SERVICE_SURB_RETURN_PER_REQUEST: u32=50;
 
 // define how much to request at once
 // clients/client-core/src/client/replies/reply_controller.rs
@@ -614,6 +615,7 @@ pub struct ReplySurbs {
 
     /// Defines the maximum number of reply surbs a remote party is allowed to request from this client at once.
     pub maximum_allowed_reply_surb_request_size: u32,
+    pub number_of_anonymous_service_surbs_return_per_request: u32,
 
     /// Defines maximum amount of time the client is going to wait for reply surbs before explicitly asking
     /// for more even though in theory they wouldn't need to.
@@ -652,11 +654,11 @@ impl Default for ReplySurbs {
             minimum_reply_surb_request_size: DEFAULT_MINIMUM_REPLY_SURB_REQUEST_SIZE,
             maximum_reply_surb_request_size: DEFAULT_MAXIMUM_REPLY_SURB_REQUEST_SIZE,
             maximum_allowed_reply_surb_request_size: DEFAULT_MAXIMUM_ALLOWED_SURB_REQUEST_SIZE,
-            maximum_reply_surb_rerequest_waiting_period:
-                DEFAULT_MAXIMUM_REPLY_SURB_REREQUEST_WAITING_PERIOD,
+            maximum_reply_surb_rerequest_waiting_period: DEFAULT_MAXIMUM_REPLY_SURB_REREQUEST_WAITING_PERIOD,
             maximum_reply_surb_drop_waiting_period: DEFAULT_MAXIMUM_REPLY_SURB_DROP_WAITING_PERIOD,
             maximum_reply_surb_age: DEFAULT_MAXIMUM_REPLY_SURB_AGE,
             maximum_reply_key_age: DEFAULT_MAXIMUM_REPLY_KEY_AGE,
+           number_of_anonymous_service_surbs_return_per_request :DEFAULT_NUMBER_OF_ANONYMOUS_SERVICE_SURB_RETURN_PER_REQUEST,
             surb_mix_hops: None,
             fresh_sender_tags: false,
         }

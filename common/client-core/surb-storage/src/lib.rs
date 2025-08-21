@@ -10,7 +10,7 @@ pub use tag_storage::UsedSenderTags;
 mod backend;
 mod combined;
 mod key_storage;
-mod surb_storage;
+pub mod surb_storage;
 mod tag_storage;
 
 // only really exists to get information about shutdown and save data to the backing storage

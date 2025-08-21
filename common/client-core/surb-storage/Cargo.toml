@@ -12,6 +12,7 @@ dashmap.workspace = true
 log.workspace = true
 thiserror.workspace = true
 time.workspace = true
+once_cell = "1.18"
 
 nym-crypto = { path = "../../crypto", optional = true, default-features = false }
 nym-sphinx = { path = "../../nymsphinx" }

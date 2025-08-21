@@ -86,6 +86,7 @@ impl ClientInput {
         &self,
         message: InputMessage,
     ) -> Result<(), tokio::sync::mpsc::error::SendError<InputMessage>> {
+        
         self.input_sender.send(message).await
     }
 }
@@ -99,6 +100,7 @@ impl ClientOutput {
     pub fn register_receiver(
         &mut self,
     ) -> Result<mpsc::UnboundedReceiver<Vec<ReconstructedMessage>>, ClientCoreError> {
+        println!("received");
         let (reconstructed_sender, reconstructed_receiver) = mpsc::unbounded();
 
         self.received_buffer_request_sender

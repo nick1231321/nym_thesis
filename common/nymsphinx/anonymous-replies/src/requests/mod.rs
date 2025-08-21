@@ -7,18 +7,18 @@ use rand::{CryptoRng, RngCore};
 use std::fmt::{Display, Formatter};
 use std::mem;
 use thiserror::Error;
-
 use crate::requests::v1::{AdditionalSurbsV1, DataV1, HeartbeatV1};
 use crate::requests::v2::{AdditionalSurbsV2, DataV2, HeartbeatV2};
-
+use sha2::{Sha256, Digest};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
 pub(crate) mod v1;
 pub(crate) mod v2;
-
+use crate::reply_surb::SurbWithMac;
 pub const SENDER_TAG_SIZE: usize = 16;
-
+//use nym_client_core_surb_storage::surb_storage::{SurbWithMac,AnonymousServiceImplementation_put,AnonymousServiceImplementation_count,AnonymousServiceImplementation_take,AnonymousServiceImplementation_extract};// I should change this
+//I should import here surb storage
 #[derive(Debug, Error)]
 pub enum InvalidAnonymousSenderTagRepresentation {
     #[error("Failed to decode the base58-encoded string - {0}")]
@@ -38,19 +38,32 @@ impl From<[u8; SENDER_TAG_SIZE]> for AnonymousSenderTag {
     fn from(bytes: [u8; SENDER_TAG_SIZE]) -> Self {
         AnonymousSenderTag(bytes)
     }
+
+
 }
+
 
 impl Display for AnonymousSenderTag {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.to_base58_string())
     }
 }
-
+//I did not find any messages maybe is unused
 impl AnonymousSenderTag {
     pub fn new_random<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
         let mut bytes = [0u8; SENDER_TAG_SIZE];
         rng.fill_bytes(&mut bytes);
         AnonymousSenderTag(bytes)
+    }
+    pub fn from_pubkey(pubkey: &[u8]) -> Self {
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(pubkey);
+        let hash = hasher.finalize();
+
+        let mut tag_bytes: [u8; SENDER_TAG_SIZE] = [0u8; SENDER_TAG_SIZE];
+        tag_bytes.copy_from_slice(&hash[..SENDER_TAG_SIZE]);
+
+        AnonymousSenderTag(tag_bytes)
     }
 
     pub fn to_bytes(&self) -> [u8; SENDER_TAG_SIZE] {
@@ -68,6 +81,7 @@ impl AnonymousSenderTag {
     pub fn try_from_base58_string<I: AsRef<[u8]>>(
         val: I,
     ) -> Result<Self, InvalidAnonymousSenderTagRepresentation> {
+
         let bytes = bs58::decode(val).into_vec()?;
         if bytes.len() != SENDER_TAG_SIZE {
             return Err(InvalidAnonymousSenderTagRepresentation::InvalidLength {
@@ -92,44 +106,106 @@ pub enum InvalidReplyRequestError {
 
     #[error("{received} is not a valid content tag for a reply message")]
     InvalidReplyContentTag { received: u8 },
+/// The provided message kind byte does not match any known `RepliableMessageKind` variant
+#[error("{0} is not a valid message kind for a repliable message")]
+InvalidMessageKind(u8),
 
     #[error("failed to deserialize recipient information - {0}")]
     MalformedRecipient(#[from] RecipientFormattingError),
 
     #[error("failed to deserialize replySURB - {0}")]
     MalformedReplySurb(#[from] ReplySurbError),
+    #[error("Failed to parse MAC signature")]
+InvalidMacSignature,
+/// Failed to deserialize the anonymous service tag public key
+#[error("Failed to parse anonymous_service_tag as a valid PublicKey")]
+InvalidPublicKey,
+
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum RepliableMessageKind {
+    Traditional,
+    ForAuthority,//Should be also be renamed
+    ReturnedSurbsOfAnonymousService,
+    ForAnonymousService,//Τhis should be renamed. I think If I will do it with notepad++ it is going to bea lright. It is refered to the case where you ask an authority for anonymous service surbs.
+    AnonymousSurbRequestWithoutRevealingMyGateway,
+    IntermidiateNodeReceivedTheSurbs,
+}
+
+impl TryFrom<u8> for RepliableMessageKind {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(RepliableMessageKind::Traditional),
+            1 => Ok(RepliableMessageKind::ForAuthority),
+            2 => Ok(RepliableMessageKind::ReturnedSurbsOfAnonymousService),
+            3 => Ok(RepliableMessageKind::ForAnonymousService),
+            4 => Ok(RepliableMessageKind::AnonymousSurbRequestWithoutRevealingMyGateway),
+            5 => Ok(RepliableMessageKind::IntermidiateNodeReceivedTheSurbs),
+            _ => Err(()), // or define a proper error type if needed
+        }
+    }
+}
+impl RepliableMessageKind {
+    pub fn into_bytes(&self) -> u8 {
+        match self {
+            RepliableMessageKind::Traditional => 0,
+            RepliableMessageKind::ForAuthority => 1,
+            RepliableMessageKind::ReturnedSurbsOfAnonymousService => 2,
+            RepliableMessageKind::ForAnonymousService => 3,
+            RepliableMessageKind::AnonymousSurbRequestWithoutRevealingMyGateway => 4,
+            RepliableMessageKind::IntermidiateNodeReceivedTheSurbs => 5,
+        }
+    }
+}
+
+
 pub struct RepliableMessage {
     pub sender_tag: AnonymousSenderTag,
     pub content: RepliableMessageContent,
+    pub anonymous_service_tag: Option<nym_crypto::asymmetric::ed25519::PublicKey>,
+    pub anonymous_service_surbs: Option<Vec<SurbWithMac>>,
+    pub kind: RepliableMessageKind,//To change it on the up implementation style
 }
 
 impl Display for RepliableMessage {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match &self.content {
             RepliableMessageContent::Data(content) => {
+            println!("{content} from {}", self.sender_tag);
+
                 write!(f, "{content} from {}", self.sender_tag)
             }
             RepliableMessageContent::AdditionalSurbs(content) => {
+                println!("{content} from {}", self.sender_tag);
+
                 write!(f, "{content} from {}", self.sender_tag)
             }
             RepliableMessageContent::Heartbeat(content) => {
+            println!("{content} from {}", self.sender_tag);
+
                 write!(f, "{content} from {}", self.sender_tag)
             }
             RepliableMessageContent::DataV2(content) => {
+                println!("{content} from {}", self.sender_tag);
                 write!(f, "{content} from {}", self.sender_tag)
             }
             RepliableMessageContent::AdditionalSurbsV2(content) => {
+                println!("{content} from {}", self.sender_tag);
                 write!(f, "{content} from {}", self.sender_tag)
             }
             RepliableMessageContent::HeartbeatV2(content) => {
+                println!("{content} from {}", self.sender_tag);
                 write!(f, "{content} from {}", self.sender_tag)
             }
         }
     }
 }
+/*
+    Edw ksereis tin IP tou allou. Isws xreiastei na valw ena tag pou na leei ela surbs gia to tade public key
+*/
 
 impl RepliableMessage {
     pub fn new_data(
@@ -139,21 +215,68 @@ impl RepliableMessage {
         reply_surbs: Vec<ReplySurb>,
     ) -> Self {
         let content = if use_legacy_surb_format {
+            println!("1");
             RepliableMessageContent::Data(DataV1 {
                 message: data,
                 reply_surbs,
             })
         } else {
+                        println!("2");
             RepliableMessageContent::DataV2(DataV2 {
                 message: data,
                 reply_surbs,
             })
         };
-
         RepliableMessage {
             sender_tag,
             content,
+            anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
+
         }
+    }
+    //to  rename it
+    pub fn with_anonymous_service_data(
+        mut self,
+        tag: &nym_crypto::asymmetric::ed25519::PublicKey,
+        surbs: Option<Vec<SurbWithMac>>,
+    ) -> Self {
+        self.anonymous_service_tag = Some(*tag);
+        self.anonymous_service_surbs = (surbs);
+        self.kind = RepliableMessageKind::ForAuthority;
+        self
+    }
+    pub fn with_anonymous_service_data_request_by_client_style(
+        mut self,
+        tag: &nym_crypto::asymmetric::ed25519::PublicKey,
+    ) -> Self {
+        self.anonymous_service_tag = Some(*tag);
+        self.anonymous_service_surbs = None;
+        self.kind = RepliableMessageKind::ForAnonymousService;//I should rename these tags, i should see the refacor if it allows us
+        self
+    }
+    pub fn request_surbs_anonymously(
+        mut self,
+        maybe_tag: Option<&nym_crypto::asymmetric::ed25519::PublicKey>,
+    ) -> Self {
+        self.anonymous_service_tag = maybe_tag.copied();
+        self.anonymous_service_surbs = None;
+        self.kind = RepliableMessageKind::AnonymousSurbRequestWithoutRevealingMyGateway;
+        self
+    }
+
+    
+    
+    pub fn with_anonymous_service_data_surbs_return_by_authority(
+        mut self,
+        tag: &nym_crypto::asymmetric::ed25519::PublicKey,
+        surbs: Option<Vec<SurbWithMac>>,
+    ) -> Self {
+        self.anonymous_service_tag = Some(*tag);
+        self.anonymous_service_surbs = (surbs);
+        self.kind = RepliableMessageKind::ReturnedSurbsOfAnonymousService;
+        self
     }
 
     pub fn new_additional_surbs(
@@ -170,36 +293,316 @@ impl RepliableMessage {
         RepliableMessage {
             sender_tag,
             content,
+            anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
         }
     }
 
-    pub fn into_bytes(self) -> Vec<u8> {
-        let content_tag = self.content.tag();
+ pub fn into_bytes(self) -> Vec<u8> {
+    let content_tag = self.content.tag();
+    let message_kind = self.kind.into_bytes();
 
-        self.sender_tag
-            .to_bytes()
-            .into_iter()
-            .chain(std::iter::once(content_tag as u8))
-            .chain(self.content.into_bytes())
-            .collect()
+    // === anonymous_service_tag ===
+    let service_tag_bytes = match self.anonymous_service_tag {
+        Some(tag) => {
+            let mut buf = vec![1u8]; // present flag
+            buf.extend_from_slice(&tag.to_bytes());
+      //      if cfg!(feature = "debug_repliable_message_bytes_conversion")
+       //     {
+          //  println!("[*]into_bytes: Anonymous service tag present, bytes: {:?}", tag.to_bytes());
+        //    }
+            buf
+        }
+        None => {
+            //if cfg!(feature = "debug_repliable_message_bytes_conversion")
+            //{
+              //  println!("[*]into_bytes: Anonymous service tag absent");}
+            vec![0u8]
+        }
+    };
+
+    // === anonymous_service_surbs ===
+    let surb_bytes = match self.anonymous_service_surbs {
+        Some(surbs) => {
+            let mut buf = vec![1u8]; // present flag
+            let count = surbs.len() as u16;
+            buf.extend_from_slice(&count.to_be_bytes()); // 2 bytes for count
+          //  println!("[*] Anonymous service surbs present, count: {}", count);
+
+            for (i, surb) in surbs.iter().enumerate() {
+                let s_bytes = surb.to_bytes();
+            //if cfg!(feature = "debug_repliable_message_bytes_conversion")
+            //{
+              //  println!("[*]into_bytes: SURBWithMac {} size: {}", i, s_bytes.len());
+                //println!("[*]into_bytes: Surb {} {:?}", i, surb.surb.to_bytes());
+          //      println!("[*]into_bytes: mac {} {:?}", i, surb.mac.to_bytes());    
+           //     println!("[*]into_bytes: Total SURBWithMac bytes {} size: {}", i, s_bytes.len());
+           // }
+
+                buf.extend_from_slice(&s_bytes);
+            }
+
+            buf
+        }
+        None => {
+          //  if cfg!(feature = "debug_repliable_message_bytes_conversion")
+           // {
+             //   println!("[*] Anonymous service surbs absent");
+            //}
+            vec![0u8]
+        }
+    };
+
+    let sender_bytes = self.sender_tag.to_bytes();
+    let content_bytes = self.content.into_bytes();
+
+    let mut final_bytes = Vec::new();
+    final_bytes.extend(sender_bytes);
+    final_bytes.push(content_tag as u8);
+    final_bytes.push(message_kind as u8);
+    final_bytes.extend(service_tag_bytes);
+    final_bytes.extend(surb_bytes);
+    final_bytes.extend(content_bytes);
+   // if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+  //  println!("[*]into_bytes: Final serialized message length: {}", final_bytes.len());
+   // println!("[*]into_bytes: Final serialized message (hex): {}", hex::encode(&final_bytes));
+    //}
+
+    final_bytes
+}
+
+pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, InvalidReplyRequestError> {
+    if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+        println!("[*]try_from_bytes: Raw input length: {}", bytes.len());
+    println!("[*]try_from_bytes: Raw input (hex): {}", hex::encode(bytes));
     }
 
-    pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, InvalidReplyRequestError> {
-        if bytes.len() < SENDER_TAG_SIZE + 1 {
+    if bytes.len() < SENDER_TAG_SIZE + 2 {
+        println!("Error: Message too short for header");
+        return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
+    }
+    if cfg!(feature = "debug_repliable_message_bytes_conversion")
+    {
+        println!("[*]try_from_bytes: Deserializing sender_tag");
+    }
+    let sender_tag =
+        AnonymousSenderTag::from_bytes(bytes[..SENDER_TAG_SIZE].try_into().unwrap());
+
+    let content_tag = RepliableMessageContentTag::try_from(bytes[SENDER_TAG_SIZE])?;
+    if cfg!(feature = "debug_repliable_message_bytes_conversion")
+    {
+
+        println!("[*]try_from_bytes: content_tag: {:?}", content_tag);
+    }
+
+    let kind_byte = bytes[SENDER_TAG_SIZE + 1];
+    let kind = match RepliableMessageKind::try_from(kind_byte) {
+        Ok(k) => {
+            if cfg!(feature = "debug_repliable_message_bytes_conversion")
+        {
+            println!("[*]try_from_bytes: kind: {:?}", k);
+        }
+            k
+        }
+        Err(_) => {
+            if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+            println!("try_from_bytes:Error: Invalid kind byte: {}", kind_byte);
+            }
+            return Err(InvalidReplyRequestError::InvalidMessageKind(kind_byte));
+        }
+    };
+
+    let mut cursor = SENDER_TAG_SIZE + 2;
+    if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+    println!("[*]try_from_bytes: Initial cursor: {}", cursor);
+    }
+
+    // === anonymous_service_tag ===
+        if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+    println!("[*]try_from_bytes: Deserializing anonymous_service_tag");
+        }
+    let anonymous_service_tag = match bytes.get(cursor) {
+        Some(1) => {
+            if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+            println!("[*]try_from_bytes: anonymous_service_tag present");
+            }
+            let key_start = cursor + 1;
+            let key_end = key_start + 32;
+            if bytes.len() < key_end {
+                    if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+                println!("try_from_bytes: Error: Not enough bytes for service tag");
+                    }
+                return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
+            }
+            let key_bytes: [u8; 32] = bytes[key_start..key_end].try_into().unwrap();
+            let public_key = nym_crypto::asymmetric::ed25519::PublicKey::from_bytes(&key_bytes)
+                .map_err(|_| InvalidReplyRequestError::InvalidPublicKey)?;
+            if cfg!(feature = "debug_repliable_message_bytes_conversion")
+            {
+                println!("try_from_bytes: Public key {}",public_key);
+            }
+            cursor = key_end;
+            Some(public_key)
+        }
+        Some(0) => {
+            if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+            println!("[*]try_from_bytes: anonymous_service_tag not present");
+            }
+            cursor += 1;
+            None
+        }
+        _ => {
+                if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+            println!("try_from_bytes: Error: Unexpected value for service tag presence byte");
+                }
             return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
         }
-        let sender_tag =
-            AnonymousSenderTag::from_bytes(bytes[..SENDER_TAG_SIZE].try_into().unwrap());
-        let content_tag = RepliableMessageContentTag::try_from(bytes[SENDER_TAG_SIZE])?;
+    };
 
-        let content =
-            RepliableMessageContent::try_from_bytes(&bytes[SENDER_TAG_SIZE + 1..], content_tag)?;
+    // === anonymous_service_surbs ===
+    //if there is no public key?
+        if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+    println!("[*]try_from_bytes: Deserializing anonymous_service_surbs");
+}
+    let anonymous_service_surbs = match bytes.get(cursor) {
+        Some(1) => {
+            println!("[*] anonymous_service_surbs present");
+            if bytes.len() < cursor + 3 {
+                    if cfg!(feature = "debug_repliable_message_bytes_conversion"){
 
-        Ok(RepliableMessage {
-            sender_tag,
-            content,
-        })
+                println!("try_from_bytes: Error: Not enough bytes for SURB count");
+                    }
+                return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
+            }
+
+            let count = u16::from_be_bytes([bytes[cursor + 1], bytes[cursor + 2]]) as usize;
+                if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+            println!("[*]try_from_bytes: SURB count: {}", count);
+                }
+            cursor += 3;
+
+            let mut surbs = Vec::with_capacity(count);
+            for i in 0..count {
+                // Read SURB length (2 bytes)
+                if bytes.len() < cursor + 2 {
+                        if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+                    println!("try_from_bytes: Error: Not enough bytes for SURB {} length prefix", i);
+                        }
+                    return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
+                }
+                
+                let surb_len = u16::from_be_bytes([bytes[cursor], bytes[cursor + 1]]) as usize;
+                let surb_start = cursor + 2;
+                let surb_end = surb_start + surb_len;
+
+                if bytes.len() < surb_end + 2 {
+                        if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+                    println!(
+                        "[-]try_from_bytes: Error: Not enough bytes for MAC length. Total bytes: {}, Required: {}",
+                        bytes.len(),
+                        surb_end + 2
+                    );
+                }
+                    return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
+                }
+
+                // Read MAC length (2 bytes)
+
+                let mac_len = u16::from_be_bytes([bytes[surb_end], bytes[surb_end + 1]]) as usize;
+                let mac_start = surb_end + 2;
+                let mac_end = mac_start + mac_len;
+    if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+                println!(
+                    "[*]try_from_bytes: SURB {}: surb_len={}, mac_len={}, cursor={}, total_end={}",
+                    i, surb_len, mac_len, cursor, mac_end
+                );
+            }
+                
+                if bytes.len() < mac_end {
+                    println!("try_from_bytes: Error: Not enough bytes for MAC for SURB {}", i);
+                    return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
+                }
+
+                let surb_bytes = &bytes[surb_start..surb_end];
+                    if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+                println!("try_from_bytes:surb bytes: {:?}",surb_bytes);
+                    }
+                let mac_bytes = &bytes[mac_start..mac_end];
+                    if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+                println!("try_from_bytes: mac_bytes: {:?}",mac_bytes);
+                    }
+                let received_surb = ReplySurb::from_bytes(surb_bytes).map_err(|err| {
+                    println!("[-]try_from_bytes: Failed to deserialize ReplySurb: {:?}", err);
+                    InvalidReplyRequestError::from(err)
+                })?;
+
+                let signature_of_received_surb = nym_crypto::asymmetric::ed25519::Signature::from_bytes(mac_bytes)
+                    .map_err(|err| {
+                        println!("[-] Failed to parse MAC signature: {:?}", err);
+                        InvalidReplyRequestError::InvalidMacSignature
+                    })?;
+                    
+
+                // Push valid SurbWithMac
+                surbs.push(SurbWithMac {
+                    surb: received_surb,
+                    mac: signature_of_received_surb,
+                });
+                cursor = mac_end;
+            }
+
+
+            Some(surbs)
+        }
+        Some(0) => {
+                if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+            println!("[*]try_from_bytes: anonymous_service_surbs not present");
+                }
+            cursor += 1;
+            None
+        }
+        _ => {
+            println!("Error: Unexpected value for SURB presence byte");
+            return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
+        }
+    };
+
+    // === content ===
+        if cfg!(feature = "debug_repliable_message_bytes_conversion"){
+
+    println!("[*]try_from_bytes: Deserializing message content starting at cursor {}", cursor);
+        }
+    let content = RepliableMessageContent::try_from_bytes(&bytes[cursor..], content_tag)?;
+    if cfg!(feature = "debug_repliable_message_bytes_conversion")
+    {
+    println!("[✓]try_from_bytes: Deserialization complete");
     }
+
+    Ok(RepliableMessage {
+        sender_tag,
+        content,
+        anonymous_service_tag,
+        anonymous_service_surbs,
+        kind,
+    })
+}
+
+
+
+
+
+
 
     pub fn serialized_size(&self) -> usize {
         let content_type_size = 1;
@@ -219,12 +622,15 @@ enum RepliableMessageContentTag {
     DataV2 = 3,
     AdditionalSurbsV2 = 4,
     HeartbeatV2 = 5,
+    AddSURBS=6,
+    RequestSURBs=7
 }
 
 impl TryFrom<u8> for RepliableMessageContentTag {
     type Error = InvalidReplyRequestError;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
+      //  println!("Elegxo to tag bro");
         match value {
             _ if value == (RepliableMessageContentTag::Data as u8) => Ok(Self::Data),
             _ if value == (RepliableMessageContentTag::AdditionalSurbs as u8) => {
@@ -236,6 +642,9 @@ impl TryFrom<u8> for RepliableMessageContentTag {
                 Ok(Self::AdditionalSurbsV2)
             }
             _ if value == (RepliableMessageContentTag::HeartbeatV2 as u8) => Ok(Self::HeartbeatV2),
+            _ if value == (RepliableMessageContentTag::AddSURBS as u8) => Ok(Self::AddSURBS),
+            _ if value == (RepliableMessageContentTag::RequestSURBs as u8) => Ok(Self::RequestSURBs),
+
             val => Err(InvalidReplyRequestError::InvalidRepliableContentTag { received: val }),
         }
     }
@@ -273,6 +682,7 @@ impl RepliableMessageContent {
             return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
         }
 
+
         match tag {
             RepliableMessageContentTag::Data => {
                 Ok(RepliableMessageContent::Data(DataV1::from_bytes(bytes)?))
@@ -292,6 +702,26 @@ impl RepliableMessageContent {
             RepliableMessageContentTag::HeartbeatV2 => Ok(RepliableMessageContent::HeartbeatV2(
                 HeartbeatV2::from_bytes(bytes)?,
             )),
+            RepliableMessageContentTag::HeartbeatV2 => Ok(RepliableMessageContent::HeartbeatV2(
+                HeartbeatV2::from_bytes(bytes)?,
+            )),
+          RepliableMessageContentTag::AddSURBS => {
+    println!("AddSURBS matched");
+
+    Ok(RepliableMessageContent::DataV2(DataV2 {
+        message: Vec::new(),
+        reply_surbs: Vec::new(),
+    }))
+}
+
+RepliableMessageContentTag::RequestSURBs => {
+    println!("RequestSURBs matched");
+
+    Ok(RepliableMessageContent::AdditionalSurbsV2(AdditionalSurbsV2 {
+        reply_surbs: Vec::new(),
+    }))
+}
+
         }
     }
 
@@ -359,7 +789,14 @@ impl ReplyMessage {
             },
         }
     }
-
+    pub fn new_surb_request_for_anonymous_services_message(recipient: Recipient, amount: u32) -> Self {
+        ReplyMessage {
+            content: ReplyMessageContent::SurbRequest {
+                recipient: Box::new(recipient),
+                amount,
+            },
+        }
+    }
     pub fn into_bytes(self) -> Vec<u8> {
         let content_tag = self.content.tag();
 
@@ -372,6 +809,8 @@ impl ReplyMessage {
         if bytes.is_empty() {
             return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
         }
+
+
         let tag = ReplyMessageContentTag::try_from(bytes[0])?;
         let content = ReplyMessageContent::try_from_bytes(&bytes[1..], tag)?;
 
@@ -389,11 +828,15 @@ enum ReplyMessageContentTag {
     Data = 0,
     SurbRequest = 1,
 }
-
+/*
+Ara dame kamnei extract to tag
+*/
 impl TryFrom<u8> for ReplyMessageContentTag {
     type Error = InvalidReplyRequestError;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
+
+
         match value {
             _ if value == (ReplyMessageContentTag::Data as u8) => Ok(Self::Data),
             _ if value == (ReplyMessageContentTag::SurbRequest as u8) => Ok(Self::SurbRequest),
@@ -412,6 +855,10 @@ pub enum ReplyMessageContent {
         recipient: Box<Recipient>,
         amount: u32,
     },
+/*  SurbRequestForAnonymousService {
+        recipient: Box<Recipient>,
+        amount: u32,
+    },*/
 }
 
 impl ReplyMessageContent {
@@ -430,6 +877,8 @@ impl ReplyMessageContent {
         bytes: &[u8],
         tag: ReplyMessageContentTag,
     ) -> Result<Self, InvalidReplyRequestError> {
+
+
         if bytes.is_empty() {
             return Err(InvalidReplyRequestError::RequestTooShortToDeserialize);
         }
@@ -510,7 +959,7 @@ mod tests {
             vec
         }
 
-        pub(super) fn sender_tag(rng: &mut ChaCha20Rng) -> AnonymousSenderTag {
+        pub(super) fn sender_tag(rng: &mut ChaCha20Rng) -> AnonymousSenderTag {//DAME KAMNEI GENERATE TO RANDOM TAG. ARA MPOREI NA PREPEI NA TO ALAKSO AN EINAI APO 
             AnonymousSenderTag::new_random(rng)
         }
 
@@ -725,29 +1174,53 @@ mod tests {
             let data1 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_data_v2(&mut rng, 10000, 0, LEGACY_HOPS),
+                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(data1.serialized_size(), data1.into_bytes().len());
 
             let data2 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_data_v2(&mut rng, 10, 100, LEGACY_HOPS),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(data2.serialized_size(), data2.into_bytes().len());
 
             let data3 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_data_v2(&mut rng, 100000, 1000, LEGACY_HOPS),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+                        kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(data3.serialized_size(), data3.into_bytes().len());
 
             let data4 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_data_v2(&mut rng, 100000, 1000, 1),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+                        kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(data4.serialized_size(), data4.into_bytes().len());
 
             let additional_surbs1 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+                        kind: RepliableMessageKind::Traditional,
+
                 content: fixtures::repliable_content_surbs_v2(&mut rng, 1, LEGACY_HOPS),
             };
             assert_eq!(
@@ -758,6 +1231,11 @@ mod tests {
             let additional_surbs2 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_surbs_v2(&mut rng, 1000, LEGACY_HOPS),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+                        kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(
                 additional_surbs2.serialized_size(),
@@ -767,6 +1245,11 @@ mod tests {
             let additional_surbs3 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_surbs_v2(&mut rng, 1000, 1),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(
                 additional_surbs3.serialized_size(),
@@ -776,18 +1259,32 @@ mod tests {
             let heartbeat1 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_heartbeat_v2(&mut rng, 1, LEGACY_HOPS),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
+
             };
             assert_eq!(heartbeat1.serialized_size(), heartbeat1.into_bytes().len());
 
             let heartbeat2 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_heartbeat_v2(&mut rng, 1000, LEGACY_HOPS),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(heartbeat2.serialized_size(), heartbeat2.into_bytes().len());
 
             let heartbeat3 = RepliableMessage {
                 sender_tag: fixtures::sender_tag(&mut rng),
                 content: fixtures::repliable_content_heartbeat_v2(&mut rng, 1000, 1),
+                                anonymous_service_tag: None,
+            anonymous_service_surbs: None,
+            kind: RepliableMessageKind::Traditional,
+
+
             };
             assert_eq!(heartbeat3.serialized_size(), heartbeat3.into_bytes().len());
         }

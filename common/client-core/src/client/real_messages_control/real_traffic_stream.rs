@@ -229,6 +229,7 @@ where
 
         let (next_message, fragment_id, packet_size) = match next_message {
             StreamMessage::Cover => {
+
                 let cover_traffic_packet_size = self.loop_cover_message_size();
                 trace!("the next loop cover message will be put in a {cover_traffic_packet_size} packet");
 

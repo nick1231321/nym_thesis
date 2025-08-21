@@ -3,7 +3,7 @@
 
 use crate::{ReceivedReplySurbsMap, SentReplyKeys, UsedSenderTags};
 
-#[derive(Debug, Clone)]
+#[derive(Debug,Clone)]
 pub struct CombinedReplyStorage {
     sent_reply_keys: SentReplyKeys,
     received_reply_surbs: ReceivedReplySurbsMap,
@@ -12,6 +12,7 @@ pub struct CombinedReplyStorage {
 
 impl CombinedReplyStorage {
     pub fn new(min_surb_threshold: usize, max_surb_threshold: usize) -> CombinedReplyStorage {
+
         CombinedReplyStorage {
             sent_reply_keys: SentReplyKeys::new(),
             received_reply_surbs: ReceivedReplySurbsMap::new(
@@ -27,6 +28,7 @@ impl CombinedReplyStorage {
         received_reply_surbs: ReceivedReplySurbsMap,
         used_tags: UsedSenderTags,
     ) -> Self {
+
         CombinedReplyStorage {
             sent_reply_keys,
             received_reply_surbs,
@@ -35,6 +37,7 @@ impl CombinedReplyStorage {
     }
 
     pub fn key_storage(&self) -> SentReplyKeys {
+
         self.sent_reply_keys.clone()
     }
 
@@ -43,18 +46,22 @@ impl CombinedReplyStorage {
     }
 
     pub fn tags_storage(&self) -> UsedSenderTags {
+
         self.used_tags.clone()
     }
 
     pub fn key_storage_ref(&self) -> &SentReplyKeys {
+
         &self.sent_reply_keys
     }
 
     pub fn surbs_storage_ref(&self) -> &ReceivedReplySurbsMap {
+
         &self.received_reply_surbs
     }
 
     pub fn tags_storage_ref(&self) -> &UsedSenderTags {
+
         &self.used_tags
     }
 }

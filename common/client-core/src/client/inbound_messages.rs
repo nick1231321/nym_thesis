@@ -6,11 +6,14 @@ use nym_sphinx::anonymous_replies::requests::AnonymousSenderTag;
 use nym_sphinx::forwarding::packet::MixPacket;
 use nym_sphinx::params::PacketType;
 use nym_task::connections::TransmissionLane;
+use nym_sphinx::anonymous_replies::{ReplySurb};
+use crate::client::real_messages_control::message_handler::*;
 
 pub type InputMessageSender = tokio::sync::mpsc::Sender<InputMessage>;
 pub type InputMessageReceiver = tokio::sync::mpsc::Receiver<InputMessage>;
-
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519PrivateKey, EphemeralSecret};
 #[derive(Debug)]
+
 pub enum InputMessage {
     /// Fire an already prepared mix packets into the network.
     /// No guarantees are made about it. For example no retransmssion
@@ -46,6 +49,20 @@ pub enum InputMessage {
         lane: TransmissionLane,
         max_retransmissions: Option<u32>,
     },
+   Flood {
+        recipient: Recipient,
+        data: Vec<u8>,
+        reply_surbs: u32,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
+   AdditionalSurbs {
+	        sender_tag: AnonymousSenderTag,
+        reply_surbs: Vec<ReplySurb>,
+        from_surb_request: bool,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
 
     /// Attempt to use our internally received and stored `ReplySurb` to send the message back
     /// to specified recipient whilst not knowing its full identity (or even gateway).
@@ -57,11 +74,57 @@ pub enum InputMessage {
         lane: TransmissionLane,
         max_retransmissions: Option<u32>,
     },
-
+    NYMHTTPReply {
+        recipient_tag: AnonymousSenderTag,
+        data: Vec<u8>,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
+    ServeSurbsRequestWithoutKnowingTheRecipientsGateway {
+        recipient: AnonymousSenderTag,
+        x25519_pubkey: X25519PublicKey,
+        amount: usize,
+        max_retransmissions: Option<u32>,
+        lane: TransmissionLane,
+    },
     MessageWrapper {
         message: Box<InputMessage>,
         packet_type: PacketType,
     },
+
+    AnonymousServiceGetSurb {
+        recipient: Recipient,
+        publicKeyOfAnonymousService: nym_crypto::asymmetric::ed25519::PublicKey,
+        oscarWildeType: bool,
+        reply_surbs: u32,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
+    AskForOscarWildeSecretsToDecryptSurbs {
+    publicKeyOfAnonymousService: nym_crypto::asymmetric::ed25519::PublicKey,
+    lane: TransmissionLane,
+    max_retransmissions: Option<u32>,
+},
+    AnonymousServicePostSurb {
+        recipient: Recipient,
+        keypair: nym_crypto::asymmetric::ed25519::KeyPair,
+        data: Vec<u8>,
+        reply_surbs: u32,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
+    OscarWildeAnonymousServicePostSurb {
+        reply_surbs: u32,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
+    OscarWildeAnonymousServicePostSurbToASpecificNode {
+        reply_surbs: u32,
+        target: Recipient,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
+    
 }
 
 impl InputMessage {
@@ -103,7 +166,27 @@ impl InputMessage {
             message
         }
     }
-
+//Flood
+    pub fn new_flood(
+        recipient: Recipient,
+        data: Vec<u8>,
+        reply_surbs: u32,
+        lane: TransmissionLane,
+        packet_type: Option<PacketType>,
+    ) -> Self {
+        let message = InputMessage::Flood {
+            recipient,
+            data,
+            reply_surbs,
+            lane,
+            max_retransmissions: None,
+        };
+        if let Some(packet_type) = packet_type {
+            InputMessage::new_wrapper(message, packet_type)
+        } else {
+            message
+        }
+    }
     pub fn new_anonymous(
         recipient: Recipient,
         data: Vec<u8>,
@@ -125,6 +208,67 @@ impl InputMessage {
         }
     }
 
+    //This function is for requesting anonymously SURBs for an anonymous service 
+    pub fn new_anonymous_service_request_surbs_to_communicate_with(
+    recipient: Recipient,
+    publicKeyOfAnonymousService: nym_crypto::asymmetric::ed25519::PublicKey,
+    reply_surbs: u32,
+    lane: TransmissionLane,
+    packet_type: Option<PacketType>,
+    oscarWildeType :bool,
+) -> Self {
+    let message: InputMessage = InputMessage::AnonymousServiceGetSurb {
+        recipient,
+        publicKeyOfAnonymousService,
+        oscarWildeType,
+        lane,
+        reply_surbs,
+        max_retransmissions: None,
+    };
+
+    if let Some(packet_type) = packet_type {
+        InputMessage::new_wrapper(message, packet_type)
+    } else {
+        message
+    }
+}
+    pub fn post_surbs_of_anonymous_service(
+    recipient: Recipient,
+    keypair: nym_crypto::asymmetric::ed25519::KeyPair,
+    anonymousServiceTag: AnonymousSenderTag,
+    data: Vec<u8>,
+    reply_surbs: u32,
+    lane: TransmissionLane,
+    packet_type: Option<PacketType>,
+) -> Self {
+    /*
+        AnonymousServicePostSurb {
+        recipient: Recipient,
+        keypair: nym_crypto::asymmetric::ed25519::KeyPair,
+        data: Vec<u8>,
+        reply_surbs: u32,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
+     */
+    let message: InputMessage = InputMessage::AnonymousServicePostSurb {
+        recipient,
+        keypair,
+     //   anonymousServiceTag,
+        data,
+        reply_surbs,
+        lane,
+        max_retransmissions: None,
+    };
+
+    if let Some(packet_type) = packet_type {
+        InputMessage::new_wrapper(message, packet_type)
+    } else {
+        message
+    }
+}
+    
+
     pub fn new_reply(
         recipient_tag: AnonymousSenderTag,
         data: Vec<u8>,
@@ -143,11 +287,38 @@ impl InputMessage {
             message
         }
     }
-
+    //the difference is that it sends some additional surbs to the recipient
+  pub fn new_nym_http_reply(
+        recipient_tag: AnonymousSenderTag,
+        data: Vec<u8>,
+        lane: TransmissionLane,
+        packet_type: Option<PacketType>,
+    ) -> Self {
+        let message = InputMessage::NYMHTTPReply {
+            recipient_tag,
+            data,
+            lane,
+            max_retransmissions: None,
+        };
+        if let Some(packet_type) = packet_type {
+            InputMessage::new_wrapper(message, packet_type)
+        } else {
+            message
+        }
+    }
     pub fn lane(&self) -> &TransmissionLane {
         match self {
             InputMessage::Regular { lane, .. }
             | InputMessage::Anonymous { lane, .. }
+            | InputMessage::Flood { lane, .. }
+            | InputMessage::AskForOscarWildeSecretsToDecryptSurbs { lane, .. }
+            | InputMessage::AnonymousServiceGetSurb { lane, .. }
+            | InputMessage::AnonymousServicePostSurb { lane, .. }
+            | InputMessage::OscarWildeAnonymousServicePostSurb { lane, .. }
+            | InputMessage::OscarWildeAnonymousServicePostSurbToASpecificNode { lane, .. }
+            | InputMessage::NYMHTTPReply { lane, .. }
+            | InputMessage::ServeSurbsRequestWithoutKnowingTheRecipientsGateway { lane, .. }
+            | InputMessage::AdditionalSurbs { lane, .. }
             | InputMessage::Reply { lane, .. }
             | InputMessage::Premade { lane, .. } => lane,
             InputMessage::MessageWrapper { message, .. } => message.lane(),
@@ -161,6 +332,42 @@ impl InputMessage {
                 ..
             }
             | InputMessage::Anonymous {
+                max_retransmissions: m,
+                ..
+            }
+              | InputMessage::Flood {
+                max_retransmissions: m,
+                ..
+            }
+            | InputMessage::AdditionalSurbs {
+                max_retransmissions: m,
+                ..
+            }
+            | InputMessage::ServeSurbsRequestWithoutKnowingTheRecipientsGateway {
+                max_retransmissions: m,
+                ..
+            }
+           | InputMessage::AnonymousServiceGetSurb {//todo
+                max_retransmissions: m,
+                ..
+            }
+           | InputMessage::AnonymousServicePostSurb {//todo
+                max_retransmissions: m,
+                ..
+            }
+            | InputMessage::OscarWildeAnonymousServicePostSurb {//todo
+                max_retransmissions: m,
+                ..
+            }
+            | InputMessage::OscarWildeAnonymousServicePostSurbToASpecificNode {//todo
+                max_retransmissions: m,
+                ..
+            }
+             | InputMessage::AskForOscarWildeSecretsToDecryptSurbs {//todo
+                max_retransmissions: m,
+                ..
+            }
+            | InputMessage::NYMHTTPReply {//todo
                 max_retransmissions: m,
                 ..
             }

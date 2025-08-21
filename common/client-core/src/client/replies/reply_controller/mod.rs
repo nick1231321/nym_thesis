@@ -3,8 +3,14 @@
 
 use crate::client::real_messages_control::acknowledgement_control::PendingAcknowledgement;
 use crate::client::real_messages_control::message_handler::{
-    FragmentWithMaxRetransmissions, MessageHandler, PreparationError,
+    self,anonymous_service_tag_for_anonymous_communication,get_authority_keypair,insert_buffered_message_due_to_insufficient_surbs,get_buffered_message_if_sufficient_surbs,encrypt_request_kind,get_or_insert_x25519_for_tag,get_intermediate_rendezvous_node,insert_pending_ack, get_anonymous_keypair,generate_crypto_number,is_anonymous_service_mode_enabled, FragmentWithMaxRetransmissions, MessageHandler, PreparationError,ClientRole,find_keypair_by_anonymous_tag,get_client_role,insert_bigint_for_key,get_bigint_for_key,AnonymousServiceRequest,AnonymousServiceRequestKind,SurbWrappedPreparationError
 };
+use num_bigint::BigUint;
+
+use nym_sphinx::anonymous_replies::requests::{RepliableMessage, ReplyMessage,RepliableMessageContent};
+use std::mem::size_of_val;
+use nym_sphinx::params::PacketType;
+
 use crate::client::replies::reply_storage::CombinedReplyStorage;
 use futures::channel::oneshot;
 use futures::StreamExt;
@@ -12,6 +18,7 @@ use log::{debug, error, info, trace, warn};
 use nym_sphinx::addressing::clients::Recipient;
 use nym_sphinx::anonymous_replies::requests::AnonymousSenderTag;
 use nym_sphinx::anonymous_replies::ReplySurb;
+use nym_sphinx::anonymous_replies::{SurbWithMac,AnonymousServiceImplementation_put,AnonymousServiceImplementation_count,AnonymousServiceImplementation_extract};
 use nym_sphinx::chunking::fragment::FragmentIdentifier;
 use nym_task::connections::{ConnectionId, TransmissionLane};
 use nym_task::TaskClient;
@@ -22,12 +29,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use time::OffsetDateTime;
-
+use nym_crypto::asymmetric::x25519;
+use nym_sphinx::message::NymMessage;
+//use nym_client_core_surb_storage::surb_storage::{SurbWithMac,AnonymousServiceImplementation_put,AnonymousServiceImplementation_count,AnonymousServiceImplementation_take,AnonymousServiceImplementation_extract};
 use crate::client::helpers::new_interval_stream;
 use crate::client::transmission_buffer::TransmissionBuffer;
 use crate::config;
-pub(crate) use requests::{ReplyControllerMessage, ReplyControllerReceiver, ReplyControllerSender};
+use brotli::CompressorWriter;
+use std::io::Write;
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519PrivateKey, EphemeralSecret};
 
+pub(crate) use requests::{ReplyControllerMessage, ReplyControllerReceiver, ReplyControllerSender};
 pub mod requests;
 
 // this is still left as a separate config so I wouldn't need to replace it everywhere
@@ -43,6 +55,8 @@ impl Config {
         }
     }
 }
+
+
 
 // the purpose of this task:
 // - buffers split messages from input message listener if there were insufficient surbs to send them
@@ -71,6 +85,7 @@ pub struct ReplyController<R> {
     // TODO: when purging stale entries, we must take extra care to also purge all pending ACK data!!
     pending_retransmissions:
         HashMap<AnonymousSenderTag, BTreeMap<FragmentIdentifier, Weak<PendingAcknowledgement>>>,
+    sender_surbs: HashMap<AnonymousSenderTag, Vec<ReplySurb>>,
 
     message_handler: MessageHandler<R>,
     full_reply_storage: CombinedReplyStorage,
@@ -95,6 +110,7 @@ where
             request_receiver,
             pending_replies: HashMap::new(),
             pending_retransmissions: HashMap::new(),
+            sender_surbs: HashMap::new(),
             message_handler,
             full_reply_storage,
             task_client,
@@ -204,7 +220,7 @@ where
 
         is_below_max_threshold && is_below_required_surbs
     }
-
+   
     async fn handle_send_reply(
         &mut self,
         recipient_tag: AnonymousSenderTag,
@@ -217,14 +233,20 @@ where
             .surbs_storage_ref()
             .contains_surbs_for(&recipient_tag)
         {
+            println!("received reply request for {:?} but we don't have any surbs stored for that recipient!", recipient_tag);
             warn!("received reply request for {:?} but we don't have any surbs stored for that recipient!", recipient_tag);
-            return;
+                        if(!is_anonymous_service_mode_enabled()){//to put it up, letting it here for debugging
+                            println!("I was going to return");
+        //    return;
+                        }
         }
+        println!("handling reply to {:?}", recipient_tag);
 
         trace!("handling reply to {:?}", recipient_tag);
         let mut fragments = self.message_handler.split_reply_message(data);
         let total_size = fragments.len();
         trace!("This reply requires {:?} SURBs", total_size);
+        println!("This reply requires {:?} SURBs", total_size);
 
         let available_surbs = self
             .full_reply_storage
@@ -234,7 +256,7 @@ where
             .full_reply_storage
             .surbs_storage_ref()
             .min_surb_threshold();
-
+        println!("handle_send_reply:available surbs:{}",available_surbs);
         let max_to_send = if available_surbs > min_surbs_threshold {
             min(fragments.len(), available_surbs - min_surbs_threshold)
         } else {
@@ -279,6 +301,10 @@ where
                 }
             }
         }
+        else
+        {
+            println!("Not enough surbs");//
+        }
 
         // if there's leftover data we didn't send because we didn't have enough (or any) surbs - buffer it
         if !fragments.is_empty() {
@@ -304,42 +330,431 @@ where
                 .await;
         }
     }
+pub async fn fragments_needed_for_surbs(&mut self, sender_tag: AnonymousSenderTag,data:Vec<u8>, n_surbs: usize) -> usize {
+    // Step 1: Generate SURBs
+let Ok((reply_surbs, _)) = self
+    .message_handler
+    .generate_reply_surbs_with_keys(n_surbs.clone())
+    .await
+else {
+    return 100; // or handle the error however you want
+};
 
-    async fn request_additional_reply_surbs(
+    // Step 2: Construct the message with SURBs in the `reply_surbs` field
+    let message = NymMessage::new_repliable(
+        RepliableMessage::new_data(
+            true,                // expect_reply
+            Vec::new(),          // empty data
+            sender_tag,
+            reply_surbs,
+        )
+    );
+
+    // Step 3: Get optimal packet size for this message
+    let optimal_packet_size = self.message_handler.optimal_packet_size(&message);
+
+    // Step 4: Pad and split message into fragments
+    let fragments = self
+        .message_handler
+        .message_preparer
+        .pad_and_split_message(message, optimal_packet_size);
+
+    // Step 5: Return fragment count
+    fragments.len()
+}
+
+//This is a new functionality for returning surbs anonymously. I could also do it in the message handler. Also, it would be good to modify the minimum amount of surbs required on the config, based on the number of surbs i send here.
+    pub async fn handle_send_surbs_request_anonymously_without_revealing_my_gateway(
         &mut self,
-        target: AnonymousSenderTag,
-        amount: u32,
-    ) -> Result<(), PreparationError> {
-        debug!("requesting {amount} additional reply surbs for {target}");
-        let reply_surb = self
+        recipient_tag: AnonymousSenderTag,
+        amount: usize,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    ) {
+        if !self
             .full_reply_storage
             .surbs_storage_ref()
-            .get_reply_surb_ignoring_threshold(&target)
-            .and_then(|(reply_surb, _)| reply_surb)
-            .ok_or(PreparationError::NotEnoughSurbs {
-                available: 0,
-                required: 1,
-            })?;
+            .contains_surbs_for(&recipient_tag)
+        {
+            println!("I was going to send surb request with a rendevouz point request for {:?} but we don't have any surbs stored for that recipient!", recipient_tag);
+            warn!("received anonymous surb request for {:?} but we don't have any surbs stored for that recipient!", recipient_tag);
+             return;
+        }
 
-        if let Err(err) = self
-            .message_handler
-            .try_request_additional_reply_surbs(target, reply_surb, amount)
+        let Some(sender_tag) = anonymous_service_tag_for_anonymous_communication(recipient_tag) 
+        else {
+            println!("❌ Failed to derive AnonymousSenderTag for communication.");
+            return;
+        };
+        
+        
+   let (_, corresponding_keypair_of_tag) = match find_keypair_by_anonymous_tag(recipient_tag) {
+    Some(pair) => pair,
+    None => {
+        if is_anonymous_service_mode_enabled() {
+            match get_anonymous_keypair() {
+                Some(kp) => (kp.public_key().clone(), (*kp).clone()),
+                None => {
+                    eprintln!("❌ Anonymous service mode enabled, but no static keypair set.");
+                    return; // early return
+                }
+            }
+        } else {
+            eprintln!("❌ No keypair found for the given AnonymousSenderTag.");
+            return; // early return
+        }
+    }
+};
+
+    let keypair=get_or_insert_x25519_for_tag(&recipient_tag);
+        //Here I send and a public key to allow the other side to encrypt with my key the request.
+        let kind=AnonymousServiceRequestKind::CanYouEstablishRendezvousPointRequestAndAskingToPutThereSomeSurbs {amount: (amount as u32),x25519_pubkey: keypair.public};
+        let nonce = generate_crypto_number(); // any unique value
+        let nym_http=AnonymousServiceRequest::new_signed(&corresponding_keypair_of_tag,kind,nonce);
+        
+
+     //CALCULATE HOW MANY SURBS WILL BE NEEDED FOR PREPARING A MESSAGE WITH AMOUNT SURBS+ For sending something else.
+        //I should also calculate how many surbs it needs to returning them back
+    let reply_surbs = self
+        .message_handler
+        .generate_reply_surbs_save_them_and_return_them(1)
+        .await;
+        //The reason we put our amount there, is because we do not wantZ
+
+        let message = NymMessage::new_repliable(RepliableMessage::new_data(
+                    true,
+                    nym_http.to_bytes(),
+                    sender_tag,
+                    reply_surbs,
+                ));
+
+        let mut fragments = self.message_handler.split_reply_for_anonymous_service_surbs(message);
+        println!("amount of surbs required for requesting surbs anonymously {}",fragments.len());
+        let total_size = fragments.len();
+        trace!("This reply requires {:?} SURBs", total_size);
+        println!("sending the request for surbs requires {} surbs", total_size);
+
+        let available_surbs = self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .available_surbs(&recipient_tag);
+
+        println!("handle_send_surbs_request_anonymously_without_revealing_my_gateway:available surbs:{}",available_surbs);
+
+        if available_surbs >= fragments.len() {
+            let (surbs, _surbs_left) = self
+                .full_reply_storage
+                .surbs_storage_ref()
+                .get_reply_surbs(&recipient_tag, fragments.len());
+
+            if let Some(reply_surbs) = surbs {
+                let to_send = fragments
+                    .drain(..fragments.len())
+                    .map(|f| FragmentWithMaxRetransmissions {
+                        fragment: f,
+                        max_retransmissions,
+                    })
+                    .collect::<Vec<_>>();
+
+                if let Err(err) = self
+                    .message_handler
+                    .try_send_reply_chunks_on_lane(
+                        recipient_tag,
+                        to_send.clone(),
+                        reply_surbs,
+                        lane,
+                    )
+                    .await
+                {
+                    let err = err.return_unused_surbs(
+                        self.full_reply_storage.surbs_storage_ref(),
+                        &recipient_tag,
+                    );
+                    warn!("failed to send reply to {recipient_tag}: {err}");
+                    info!(
+                        "buffering {no_fragments} fragments for {recipient_tag}",
+                        no_fragments = to_send.len()
+                    );
+                    self.insert_pending_replies(&recipient_tag, to_send, lane);
+                }
+            }
+        }
+        else
+        {
+            //I should return here
+                println!("handle_send_surbs_request_anonymously_without_revealing_my_gateway Not enough surbs. returning");//
+            return;
+        }
+
+
+    }
+fn surbs_to_bytes(surbs: &[ReplySurb]) -> Vec<u8> {
+    let mut result = Vec::new();
+    for surb in surbs {
+        let bytes = surb.to_bytes();
+        let len = bytes.len() as u32; // assume < 4GB per SURB
+        result.extend_from_slice(&len.to_be_bytes()); // write length prefix
+        result.extend_from_slice(&bytes);             // write surb itself
+    }
+    result
+}
+
+
+
+//This is a new functionality for returning surbs anonymously. I coudl also do it in the message handler. Also, it would be good to modify the minimum amount of surbs required on the config, based on the number of surbs i send here.
+    async fn handle_serve_surbs_request_as_reply_anonymously_without_revealing_any_gateway(
+        &mut self,
+        recipient_tag: AnonymousSenderTag,
+        recipient_pubkey: X25519PublicKey,
+        amount: usize,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    ) {
+
+        //Maybe I should remove this check
+        if !self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .contains_surbs_for(&recipient_tag)
+        {
+            println!("received  rendevouz surb request for {:?} but we don't have any surbs stored for that recipient! If we had at least some surbs, we would send a request through the authority", recipient_tag);
+            warn!("received reply request for {:?} but we don't have any surbs stored for that recipient!", recipient_tag);
+            return;
+        }
+        
+        println!("Creating a Rendevouz point and sending some surbs there {}",recipient_tag);
+
+        trace!("handling reply to {:?}", recipient_tag);
+        //Maybe I can obfuscate a bit more my communication here and put a random tag?.
+        let Some(sender_tag) = anonymous_service_tag_for_anonymous_communication(recipient_tag) else {
+            println!("❌ Failed to derive AnonymousSenderTag for anonymous communication. Either you are authority and you did not setup your keys or you did not establish communication previously with this anonymous service");
+            return;
+        };
+   let rendevouz_point = match get_intermediate_rendezvous_node() {
+    Some(point) => point,
+    None => return,
+};
+println!("Extracted rendevouz point");
+
+let (_, keypair) = match find_keypair_by_anonymous_tag(recipient_tag) {
+    Some(pair) => pair,
+    None => {
+        if is_anonymous_service_mode_enabled() {
+            match get_anonymous_keypair() {
+                Some(kp) => (kp.public_key().clone(), (*kp).clone()),
+                None => {
+                    eprintln!("❌ Anonymous service mode enabled, but no static keypair set.");
+                    return; // early return
+                }
+            }
+        } else {
+            eprintln!("❌ No keypair found for the given AnonymousSenderTag.");
+            return; // early return
+        }
+    }
+};
+println!("sending it");
+    //We calculate some surbs to send to the rendevouz point and from there will be returned to the final dst.
+    let reply_surbs=self.message_handler.generate_reply_surbs_save_them_and_return_them(amount).await;//testing
+    //This is the final packet that will be sent to the rendevouz point. When someone will give the secret number, it will be returned there
+    let kind: AnonymousServiceRequestKind = AnonymousServiceRequestKind::RendezvousSurbResponse { surbs: reply_surbs };
+    let encrypted_kind=encrypt_request_kind(kind,&recipient_pubkey);
+    let nonce = generate_crypto_number();
+    let encrypted_kind_that_will_be_sent_to_rendevouz = AnonymousServiceRequest::new_signed(&keypair, encrypted_kind, nonce.clone());
+    //Here we willcalculate know how many fragments the other person needs to retrieve it. So he will send amount+some constant to the rendevouz point to retrieve it.
+    let mut fragments = self.message_handler.split_reply_message(encrypted_kind_that_will_be_sent_to_rendevouz.to_bytes());
+
+    //This is the packet that will be stored and will be sent when we will receive an ACK from the rendevouz point
+    let nonce_of_second_packet = generate_crypto_number();
+    //We store the amount of SURBs that this packet needs. The rendevouz point and the nonce of the packet that will be buffered to the rendevouz point.
+    let kind_of_packet_that_the_requester_wants = AnonymousServiceRequestKind::RendezvousPoint {
+        amount_to_receive: fragments.len() as u32,
+        recipient: rendevouz_point,
+        nonce_of_packet_stored_there: nonce.clone(),
+    };
+
+    let request = AnonymousServiceRequest::new_signed(&keypair, kind_of_packet_that_the_requester_wants, nonce_of_second_packet.clone());
+    insert_pending_ack(nonce.clone(),recipient_tag.clone(),request);
+        //I should change 10 with a constant, which indicates the number of surbs need for receiving an ack.
+
+    let reply_surbs_for_rendevouz_point=self.message_handler.generate_reply_surbs_save_them_and_return_them(10).await;//testing with 10. it will just send an ack. It could be a constant. Todo
+    //let random_tag=self.message_handler.create_a_random_tag();
+
+  let message = NymMessage::new_repliable(RepliableMessage::new_data(
+            self.message_handler.config.use_legacy_sphinx_format,
+            encrypted_kind_that_will_be_sent_to_rendevouz.to_bytes(),
+            sender_tag.clone(),//To see how I can obfuscate this
+            reply_surbs_for_rendevouz_point,
+        ));
+
+        self.message_handler.try_split_and_send_non_reply_message(
+            message,
+            rendevouz_point,
+            lane,
+            PacketType::Mix,
+            max_retransmissions,
+        )
+        .await;
+    }
+async fn handle_send_nym_http_reply(
+        &mut self,
+        recipient_tag: AnonymousSenderTag,
+        data: Vec<u8>,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    ) {
+
+        if !self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .contains_surbs_for(&recipient_tag)
+        {
+                  // self.
+                  println!("insuficient surbs for {} handle_send_nym_http_reply",recipient_tag);
+                  return;
+        }
+        
+        println!("handling reply to {:?}", recipient_tag);
+        trace!("handling reply to {}", recipient_tag);
+
+         let Some(sender_tag) = anonymous_service_tag_for_anonymous_communication(recipient_tag) else {
+            println!("❌ Failed to derive AnonymousSenderTag for anonymous communication. Either you are authority and you did not setup your keys or you did not establish communication previously with this anonymous service");
+            return;
+        };
+
+
+        let reply_surbs: Vec<ReplySurb>=self.message_handler.generate_reply_surbs_save_them_and_return_them(10).await;//testing
+                let message = NymMessage::new_repliable(RepliableMessage::new_data(
+                    true,
+                    data.clone(),
+                    sender_tag,
+                    reply_surbs,
+                ));
+                        let optimal_packet_size=self.message_handler.optimal_packet_size(&message);
+       let mut fragments= self.message_handler.message_preparer.pad_and_split_message(message, optimal_packet_size);
+
+        let total_size = fragments.len();
+        trace!("This reply requires {:?} SURBs", total_size);
+        println!("This reply requires {:?} SURBs", total_size);
+
+        let available_surbs = self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .available_surbs(&recipient_tag);
+        let min_surbs_threshold = self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .min_surb_threshold();
+        println!("handle_send_nym_http_reply: available surbs:{}",available_surbs);
+        
+let diff = if available_surbs >= min_surbs_threshold {
+    available_surbs - min_surbs_threshold
+} else {
+    min_surbs_threshold - available_surbs
+};
+
+        if fragments.len() <= diff
+        {
+            let (surbs, _surbs_left) = self
+                .full_reply_storage
+                .surbs_storage_ref()
+                .get_reply_surbs(&recipient_tag, fragments.len());
+
+            if let Some(reply_surbs) = surbs {
+                let to_send = fragments
+                    .drain(..fragments.len())
+                    .map(|f| FragmentWithMaxRetransmissions {
+                        fragment: f,
+                        max_retransmissions,
+                    })
+                    .collect::<Vec<_>>();
+
+                if let Err(err) = self
+                    .message_handler
+                    .try_send_reply_chunks_on_lane(
+                        recipient_tag,
+                        to_send.clone(),
+                        reply_surbs,
+                        lane,
+                    )
+                    .await
+                {
+                    let err = err.return_unused_surbs(
+                        self.full_reply_storage.surbs_storage_ref(),
+                        &recipient_tag,
+                    );
+                    warn!("failed to send reply to {recipient_tag}: {err}");
+                    info!(
+                        "buffering {no_fragments} fragments for {recipient_tag}",
+                        no_fragments = to_send.len()
+                    );
+                    self.insert_pending_replies(&recipient_tag, to_send, lane);
+                }
+            }
+        }
+        else
+        {
+                        println!("Not enough surbs. Calling request_additional_reply_surbs.");
+                    insert_buffered_message_due_to_insufficient_surbs(recipient_tag.clone(), (fragments.len()+min_surbs_threshold) as u32, data.clone());;
+                     if let Err(err) = self
+            .request_additional_reply_surbs(recipient_tag, (fragments.len()+5) as u32)
             .await
         {
-            let err = err.return_unused_surbs(self.full_reply_storage.surbs_storage_ref(), &target);
-            warn!(
-                "failed to request additional surbs from {:?} - {err}",
-                target
-            );
+            println!("{err}");
+        }
+
+            //Here I should return an error to be handled.Maybe I should add a new queue per message.
+
+        }
+    }
+
+   async fn request_additional_reply_surbs(
+    &mut self,
+    target: AnonymousSenderTag,
+    amount: u32,
+) -> Result<(), PreparationError> {
+    debug!("requesting {amount} additional reply surbs for {target}");
+
+    let reply_surb = self
+        .full_reply_storage
+        .surbs_storage_ref()
+        .get_reply_surb_ignoring_threshold(&target)
+        .and_then(|(reply_surb, _)| reply_surb)
+        .ok_or(PreparationError::NotEnoughSurbs {
+            available: 0,
+            required: 1,
+        })?;
+
+    match self
+        .message_handler
+        .try_request_additional_reply_surbs(target, reply_surb, amount)
+        .await
+    {
+        Err(SurbWrappedPreparationError::NotAllowedForAnonymousMode) => {
+            println!("🔒 Request blocked: not allowed to reveal gateway in anonymous mode.");
+            //Now we will send a reply that requests SURBs anonymously, without revealing our gateway
+            //To add Public Key communication soon
+            //The amount would be good to be plus something
+
+            self.handle_send_surbs_request_anonymously_without_revealing_my_gateway(target,amount as usize,TransmissionLane::General,None).await
+        }
+
+        Err(e) => {
+            let err = e.return_unused_surbs(self.full_reply_storage.surbs_storage_ref(), &target);
+            warn!("failed to request additional surbs from {:?} - {err}", target);
             return Err(err);
-        } else {
+        }
+
+        Ok(()) => {
             self.full_reply_storage
                 .surbs_storage_ref()
                 .increment_pending_reception(&target, amount);
         }
-
-        Ok(())
     }
+
+    Ok(())
+}
+
 
     async fn try_clear_pending_retransmission(&mut self, target: AnonymousSenderTag) {
         trace!("trying to clear pending retransmission queue");
@@ -496,14 +911,16 @@ where
         }
     }
 
+    
     async fn handle_received_surbs(
         &mut self,
         from: AnonymousSenderTag,
         reply_surbs: Vec<ReplySurb>,
         from_surb_request: bool,
     ) {
-        trace!("handling received surbs");
+        println!("handling received surbs");
 
+        trace!("handling received surbs");
         // clear the requesting flag since we should have been asking for surbs
         self.full_reply_storage
             .surbs_storage_ref()
@@ -514,10 +931,29 @@ where
                 .decrement_pending_reception(&from, reply_surbs.len() as u32);
         }
 
+
         // store received surbs
         self.full_reply_storage
             .surbs_storage_ref()
             .insert_surbs(&from, reply_surbs);
+        println!("Inserted surbs for {}",from);
+        let mut available_surbs=self.full_reply_storage.surbs_storage_ref().available_surbs(&from);
+    while available_surbs > 0 {
+        // Try getting a message that fits within available_surbs
+        if let Some((required, request)) =
+            get_buffered_message_if_sufficient_surbs(&from, available_surbs as u32)
+        {
+            println!("Sending");
+           self
+                .handle_send_nym_http_reply(from.clone(), request, TransmissionLane::General, None)
+                .await;
+
+            available_surbs.saturating_sub(required);
+        } 
+        else {
+            break;
+        }
+    }
 
         // use as many as we can for clearing pending retransmission queue
         self.try_clear_pending_retransmission(from).await;
@@ -539,8 +975,15 @@ where
             .tags_storage_ref()
             .exists(&recipient)
         {
+
+            println!("{recipient} asked us for reply SURBs even though we never sent them any anonymous messages before!");
             warn!("{recipient} asked us for reply SURBs even though we never sent them any anonymous messages before!");
-            return;
+            /*if(!is_anonymous_service_mode_enabled()){
+                println!("No anonymous service mode is enabled so we   return");
+                return;
+            }*/
+            
+            
         }
 
         // 2. check whether the requested amount is within sane range
@@ -577,6 +1020,167 @@ where
             }
 
             remaining -= to_send;
+        }
+    }
+
+async fn handle_returning_surb_of_anonymous_service(
+        &mut self,
+    recipient_tag: AnonymousSenderTag,
+    pk: nym_crypto::asymmetric::ed25519::PublicKey,
+    ) {
+        if !self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .contains_surbs_for(&recipient_tag)
+        {
+            if cfg!(feature = "debug_requesting_authority_service")
+            {
+                println!("received reply request for {:?} but we don't have any surbs stored for that recipient!", recipient_tag);
+            }
+            warn!("received reply request for {:?} but we don't have any surbs stored for that recipient!", recipient_tag);
+            return;
+        }
+        let lane=TransmissionLane::General;
+let max_retransmissions: Option<u32> = None;
+
+        trace!("handling reply to {:?}", recipient_tag);
+        let amount=self.config.reply_surbs.number_of_anonymous_service_surbs_return_per_request;
+        println!("Amount of surbswithmac to send:{}",amount);
+        let count: usize= amount as usize;
+    let (status_code, data, reply_surbs_with_mac) = AnonymousServiceImplementation_extract(pk, count);
+    //We have checked earlier that this is an authority nodes. So now if the reply_surbs_with_mac are zero, we should request for more to be returned to the authority node.
+        if reply_surbs_with_mac.is_none() {
+            println!(
+                "[Anonymous Service] No reply SURBs with MAC were extracted for recipient tag {:?}",
+                recipient_tag
+            );
+            
+        match get_bigint_for_key(&pk) {
+    Some(number) => {
+        println!("Successfully extracted BigUint: {} and is going to be used to ask for some surbs", number);
+                   if let Some(my_key_pair) = get_authority_keypair() {
+    let posting_status_kind = AnonymousServiceRequestKind::PostSomeMoreSURBsToMyNode { nonce: (number.clone()) };
+
+    let request_struct = AnonymousServiceRequest::new_signed(
+        &my_key_pair,              // pass reference to cloned keypair
+        posting_status_kind,
+        generate_crypto_number(),  // Use same nonce as stored/processed if required
+    );
+   self.handle_send_reply(
+            AnonymousSenderTag::from_pubkey(&pk.to_bytes()),
+            request_struct.to_bytes(),
+            lane,
+            max_retransmissions,
+        )
+        .await;    
+                   }
+                   else
+                   {
+                    println!("No keypair of authority was extracted. Failed to send surbs filling request");
+                   }
+    
+    }
+    None => {
+        println!("❌ Failed to extract BigUint for the provided public key.");
+        return;
+    }
+}
+
+ 
+        
+} //else {
+    //println!("[Anonymous Service] Error: authority address not set, cannot proceed with SURB request.");
+//}
+   
+
+       // self.message_handler.get_or_create_sender_tag()
+        let message =  NymMessage::new_repliable(RepliableMessage::new_data(
+            self.message_handler.config.use_legacy_sphinx_format,
+             data,
+            recipient_tag,//to see what i will put here
+             Vec::new(),
+        ).with_anonymous_service_data_surbs_return_by_authority(&pk, reply_surbs_with_mac));
+
+        let mut fragments = self.message_handler.split_reply_for_anonymous_service_surbs(message);
+        let total_size = fragments.len();
+        trace!("This reply requires {:?} SURBs", total_size);
+
+        let available_surbs = self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .available_surbs(&recipient_tag);
+        let min_surbs_threshold = self
+            .full_reply_storage
+            .surbs_storage_ref()
+            .min_surb_threshold();
+
+        let max_to_send = if available_surbs > min_surbs_threshold {
+            min(fragments.len(), available_surbs - min_surbs_threshold)
+        } else {
+            0
+        };
+
+        if max_to_send > 0 {
+            let (surbs, _surbs_left) = self
+                .full_reply_storage
+                .surbs_storage_ref()
+                .get_reply_surbs(&recipient_tag, max_to_send);
+
+            if let Some(reply_surbs) = surbs {
+                let to_send = fragments
+                    .drain(..max_to_send)
+                    .map(|f| FragmentWithMaxRetransmissions {
+                        fragment: f,
+                        max_retransmissions,
+                    })
+                    .collect::<Vec<_>>();
+
+                if let Err(err) = self
+                    .message_handler
+                    .try_send_reply_chunks_on_lane(
+                        recipient_tag,
+                        to_send.clone(),
+                        reply_surbs,
+                        lane,
+                    )
+                    .await
+                {
+                    let err = err.return_unused_surbs(
+                        self.full_reply_storage.surbs_storage_ref(),
+                        &recipient_tag,
+                    );
+                    warn!("failed to send reply to {recipient_tag}: {err}");
+                    info!(
+                        "buffering {no_fragments} fragments for {recipient_tag}",
+                        no_fragments = to_send.len()
+                    );
+                    self.insert_pending_replies(&recipient_tag, to_send, lane);
+                }
+            }
+        }
+
+        // if there's leftover data we didn't send because we didn't have enough (or any) surbs - buffer it
+        if !fragments.is_empty() {
+            // Ideally we should have enough surbs above the minimum threshold to handle sending
+            // new replies without having to first request more surbs. That's why I'd like to log
+            // these cases as they might indicate a problem with the surb management.
+            debug!(
+                "buffering {no_fragments} fragments for {recipient_tag}",
+                no_fragments = fragments.len()
+            );
+            let fragments: Vec<_> = fragments
+                .into_iter()
+                .map(|fragment| FragmentWithMaxRetransmissions {
+                    fragment,
+                    max_retransmissions,
+                })
+                .collect();
+            self.insert_pending_replies(&recipient_tag, fragments, lane);
+        }
+
+        if self.should_request_more_surbs(&recipient_tag) {
+            self.request_reply_surbs_for_queue_clearing(recipient_tag)
+                .await;
         }
     }
 
@@ -682,6 +1286,7 @@ where
         // thus I don't think we have to worry about it?
         let lane = TransmissionLane::ConnectionId(connection_id);
         for buf in self.pending_replies.values() {
+
             if let Some(length) = buf.lane_length(&lane) {
                 if response_channel.send(length).is_err() {
                     error!("the requester for lane queue length has dropped the response channel!")
@@ -696,6 +1301,7 @@ where
     }
 
     async fn handle_request(&mut self, request: ReplyControllerMessage) {
+        println!("Handle request");
         match request {
             ReplyControllerMessage::RetransmitReply {
                 recipient,
@@ -714,6 +1320,16 @@ where
                 self.handle_send_reply(recipient, message, lane, max_retransmissions)
                     .await
             }
+            ReplyControllerMessage::SendNymHttpReply {
+                recipient,
+                message,
+                lane,
+                max_retransmissions,
+            } => {
+                println!("ReplyControllerMessage-SendNymHttpReply");
+                self.handle_send_nym_http_reply(recipient, message, lane, max_retransmissions)
+                    .await
+            }
             ReplyControllerMessage::AdditionalSurbs {
                 sender_tag,
                 reply_surbs,
@@ -727,7 +1343,66 @@ where
                 response_channel,
             } => self.handle_lane_queue_length(connection_id, response_channel),
             ReplyControllerMessage::AdditionalSurbsRequest { recipient, amount } => {
+
                 self.handle_surb_request(*recipient, amount).await
+            }//TODO HANDLE TUTA
+            ReplyControllerMessage::AdditionalAnonymousSurbsRequest { recipient,recipient_pubkey, amount } => {
+                self.handle_serve_surbs_request_as_reply_anonymously_without_revealing_any_gateway(recipient, recipient_pubkey,amount,TransmissionLane::General,None).await
+            }//TODO HANDLE TUTA
+            ReplyControllerMessage::AnonymousServiceSURBRequest {recipient,
+
+        anonymousServicePublicKey, }=> {
+                        if cfg!(feature = "debug_requesting_authority_service")
+                        {
+                             println!("surb request for anonymous service");
+                             
+                        }
+        let role=get_client_role();
+        match role {
+            ClientRole::NormalClient => {
+                println!("Client is operating as a NormalClient. Forbidden action");//Here you should do nothing. This action is forbiddent
+            }
+                    ClientRole::AnonymousService => {//I should eliminate this
+                        println!("AnonymousServiceSURBRequest:Client is operating as an AnonymousService but this functionality is disabled for now.");
+                        
+                        /*if let Some(recipient) = get_authority_address() {
+                            if let Err(err) = self
+                                .message_handler
+                                .try_send_surbs_of_anonymous_service_to_the_authority(
+                                    recipient,
+                                    None,
+                                    "".as_bytes().to_vec(),
+                                    15,
+                                    TransmissionLane::General,
+                                    PacketType::Mix,
+                                    None,
+                                )
+                                .await
+                            {
+                                eprintln!("Failed to send SURBs to authority: {err}");
+                            }
+                        } else {
+                            println!("Authority address has not been initialized!");
+                            // You can return early or handle it gracefully as needed
+                        }*/
+                    }
+            ClientRole::Authority => {
+                println!("ClientRole::Authority");
+            self.handle_returning_surb_of_anonymous_service(recipient,anonymousServicePublicKey).await
+                // Add behavior for authority here
+            }
+            ClientRole::OscarWildeAnonymousService=>
+            {
+                println!("OscarWildeAnonymousService");
+            }
+        }
+    }
+            ReplyControllerMessage::AnonymousServiceSURBUpdate { recipient,
+                message,
+                lane,
+                max_retransmissions }=>{
+                println!("AnonymousServiceSURBUpdate for anonymous service");
+
             }
         }
     }
@@ -735,7 +1410,8 @@ where
     // TODO: modify this method to more accurately determine the amount of surbs it needs to request
     // it should take into consideration the average latency, sending rate and queue size.
     // it should request as many surbs as it takes to saturate its sending rate before next batch arrives
-    async fn request_reply_surbs_for_queue_clearing(&mut self, target: AnonymousSenderTag) {
+    async fn request_reply_surbs_for_queue_clearing(&mut self, target: AnonymousSenderTag) 
+    {
         trace!("requesting surbs for queue clearing");
 
         let pending_queue_size = self

@@ -12,6 +12,7 @@ use nym_statistics_common::types::SessionType;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use url::Url;
+use crate::DEFAULT_NUMBER_OF_ANONYMOUS_SERVICE_SURB_RETURN_PER_REQUEST;
 
 // 'DEBUG'
 const DEFAULT_ACK_WAIT_MULTIPLIER: f64 = 1.5;
@@ -165,6 +166,8 @@ impl From<ConfigV6> for Config {
                         .debug
                         .reply_surbs
                         .minimum_reply_surb_storage_threshold,
+                            number_of_anonymous_service_surbs_return_per_request: DEFAULT_NUMBER_OF_ANONYMOUS_SERVICE_SURB_RETURN_PER_REQUEST,
+
                     maximum_reply_surb_storage_threshold: value
                         .debug
                         .reply_surbs

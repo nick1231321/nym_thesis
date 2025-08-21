@@ -1,0 +1,29 @@
+[package]
+name = "nym-sphinx-anonymous-replies"
+version = "0.1.0"
+description = "Anonymous sphinx packet replies using singly-use-reply-blocks (SURB)"
+edition = { workspace = true }
+authors = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+rand = { workspace = true }
+bs58 = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+sha2 = "0.10"
+
+nym-crypto = { path = "../../crypto", features = ["stream_cipher", "rand"] }
+nym-sphinx-addressing = { path = "../addressing" }
+nym-sphinx-params = { path = "../params" }
+nym-sphinx-routing = { path = "../routing" }
+nym-sphinx-types = { path = "../types" }
+nym-topology = { path = "../../topology" }
+
+[target."cfg(target_arch = \"wasm32\")".dependencies.wasm-bindgen]
+version = "0.2.95"
+
+[dev-dependencies]
+rand_chacha = { workspace = true }

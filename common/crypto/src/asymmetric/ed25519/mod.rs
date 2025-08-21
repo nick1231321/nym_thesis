@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub use ed25519_dalek::SignatureError;
+
 use ed25519_dalek::{SecretKey, Signer, SigningKey};
 pub use ed25519_dalek::{Verifier, PUBLIC_KEY_LENGTH, SECRET_KEY_LENGTH, SIGNATURE_LENGTH};
 use nym_pemstore::traits::{PemStorableKey, PemStorableKeyPair};
@@ -51,9 +52,31 @@ pub enum Ed25519RecoveryError {
         source: bs58::decode::Error,
     },
 }
+pub fn ed25519_sk_to_x25519(secret_key: &PrivateKey) -> x25519_dalek::StaticSecret {
+    let sk_bytes = secret_key.to_bytes(); // [u8; 32]
+    x25519_dalek::StaticSecret::from(sk_bytes)
+}
+// 2. Convert Ed25519 Public Key to X25519 PublicKey
+pub fn ed25519_pk_to_x25519(public_key: &PublicKey) -> x25519_dalek::PublicKey {
+    let pk_bytes = public_key.to_bytes(); 
+        let pk_array: [u8; 32] = pk_bytes.clone().try_into().expect("expected 32 bytes");
+
+    // Fallback to Montgomery conversion
+    let ed25519_point = ed25519_dalek::VerifyingKey::from_bytes(&pk_array).unwrap();
+    let montgomery = ed25519_point.to_montgomery();
+    x25519_dalek::PublicKey::from(montgomery.to_bytes())
+}
+fn compute_shared_secret(
+    my_sk: &PrivateKey,
+    their_pk: &PublicKey,
+) -> x25519_dalek::SharedSecret {
+    let x25519_sk = ed25519_sk_to_x25519(my_sk);
+    let x25519_pk = ed25519_pk_to_x25519(their_pk);
+    x25519_sk.diffie_hellman(&x25519_pk)
+}
 
 /// Keypair for usage in ed25519 EdDSA.
-#[derive(Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, Zeroize, ZeroizeOnDrop,Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct KeyPair {
     private_key: PrivateKey,
@@ -83,7 +106,7 @@ impl KeyPair {
 
     pub fn from_secret(secret: SecretKey, index: u32) -> Self {
         let ed25519_signing_key = SigningKey::from(secret);
-
+           // ed25519_dalek::PUBLIC_KEY_LENGTH
         KeyPair {
             private_key: PrivateKey(ed25519_signing_key.to_bytes()),
             public_key: PublicKey(ed25519_signing_key.verifying_key()),
@@ -265,7 +288,7 @@ impl PemStorableKey for PublicKey {
 }
 
 /// ed25519 EdDSA Private Key
-#[derive(Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, Zeroize, ZeroizeOnDrop,Clone)]
 pub struct PrivateKey(ed25519_dalek::SecretKey);
 
 impl Display for PrivateKey {
@@ -318,7 +341,7 @@ impl PrivateKey {
             .map_err(|source| Ed25519RecoveryError::MalformedPrivateKeyString { source })?;
         Self::from_bytes(&bytes)
     }
-
+    //this signs the hash of sha512 internally as chatgpt says :D
     pub fn sign<M: AsRef<[u8]>>(&self, message: M) -> Signature {
         let signing_key: SigningKey = self.0.into();
         let sig = signing_key.sign(message.as_ref());
@@ -372,6 +395,11 @@ impl PemStorableKey for PrivateKey {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Signature(ed25519_dalek::Signature);
+impl fmt::Display for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.to_base58_string())
+    }
+}
 
 impl Signature {
     pub fn to_base58_string(&self) -> String {

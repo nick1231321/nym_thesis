@@ -29,7 +29,7 @@ pub struct Empty {
 impl Default for Empty {
     fn default() -> Self {
         Empty {
-            min_surb_threshold: 20,
+            min_surb_threshold: 4,
             max_surb_threshold: 200,
         }
     }

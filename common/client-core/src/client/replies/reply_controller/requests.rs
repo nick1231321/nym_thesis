@@ -9,6 +9,8 @@ use nym_sphinx::anonymous_replies::requests::AnonymousSenderTag;
 use nym_sphinx::anonymous_replies::ReplySurb;
 use nym_task::connections::{ConnectionId, TransmissionLane};
 use std::sync::Weak;
+use nym_sphinx::anonymous_replies::{encryption_key::EncryptionKeyDigest, SurbEncryptionKey,AnonymousServiceImplementation_count,AnonymousServiceImplementation_extract,AnonymousServiceImplementation_put,SurbWithMac};
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519PrivateKey, EphemeralSecret};
 
 pub(crate) fn new_control_channels() -> (ReplyControllerSender, ReplyControllerReceiver) {
     let (tx, rx) = mpsc::unbounded();
@@ -68,8 +70,26 @@ impl ReplyControllerSender {
         lane: TransmissionLane,
         max_retransmissions: Option<u32>,
     ) -> Result<(), ReplyControllerSenderError> {
+        println!("ReplyControllerMessage::SendReply: recipient:{},message ",recipient);
         self.0
             .unbounded_send(ReplyControllerMessage::SendReply {
+                recipient,
+                message,
+                lane,
+                max_retransmissions,
+            })
+            .map_err(ReplyControllerSenderError::SendReply)
+    }
+
+    pub(crate) fn send_nym_http_reply(
+        &self,
+        recipient: AnonymousSenderTag,
+        message: Vec<u8>,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    ) -> Result<(), ReplyControllerSenderError> {
+        self.0
+            .unbounded_send(ReplyControllerMessage::SendNymHttpReply {
                 recipient,
                 message,
                 lane,
@@ -93,6 +113,7 @@ impl ReplyControllerSender {
             .map_err(ReplyControllerSenderError::AdditionalSurbs)
     }
 
+
     pub(crate) fn send_additional_surbs_request(
         &self,
         recipient: Recipient,
@@ -104,6 +125,33 @@ impl ReplyControllerSender {
                 amount,
             })
             .map_err(ReplyControllerSenderError::AdditionalSurbsRequest)
+    }
+    pub(crate) fn serve_surbs_request_without_knowing_the_recepients_gateway(
+        &self,
+        recipient: AnonymousSenderTag,
+        recipient_pubkey: X25519PublicKey,
+        amount: usize,
+    ) -> Result<(), ReplyControllerSenderError> {
+        self.0
+            .unbounded_send(ReplyControllerMessage::AdditionalAnonymousSurbsRequest {
+                recipient,
+                recipient_pubkey,
+                amount,
+            })
+            .map_err(ReplyControllerSenderError::AdditionalSurbsRequest)
+    }
+    /*to impelment */
+        pub(crate) fn serve_surbs_request_for_anonymous_service(
+        &self,
+	        recipient: AnonymousSenderTag,
+        anonymousServicePublicKey: nym_crypto::asymmetric::ed25519::PublicKey,
+    ) -> Result<(), ReplyControllerSenderError> {
+        self.0
+            .unbounded_send(ReplyControllerMessage::AnonymousServiceSURBRequest {
+                recipient: (recipient),
+                anonymousServicePublicKey,
+            })
+            .map_err(ReplyControllerSenderError::AdditionalSurbsRequest)//To change the error
     }
 
     pub async fn get_lane_queue_length(
@@ -164,7 +212,12 @@ pub enum ReplyControllerMessage {
         lane: TransmissionLane,
         max_retransmissions: Option<u32>,
     },
-
+    SendNymHttpReply {
+        recipient: AnonymousSenderTag,
+        message: Vec<u8>,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    },
     AdditionalSurbs {
         sender_tag: AnonymousSenderTag,
         reply_surbs: Vec<ReplySurb>,
@@ -176,11 +229,25 @@ pub enum ReplyControllerMessage {
         connection_id: ConnectionId,
         response_channel: oneshot::Sender<usize>,
     },
-
     // Should this also be handled in here? it's technically a completely different side of the pipe
     // let's see how it works when combined, might split it before creating PR
     AdditionalSurbsRequest {
         recipient: Box<Recipient>,
         amount: u32,
     },
+    AdditionalAnonymousSurbsRequest {//Maybe I will use and a public key here
+        recipient: AnonymousSenderTag,
+        recipient_pubkey: X25519PublicKey,
+        amount: usize,
+    },
+    AnonymousServiceSURBRequest {
+        recipient: AnonymousSenderTag,
+        anonymousServicePublicKey: nym_crypto::asymmetric::ed25519::PublicKey,
+    },
+    AnonymousServiceSURBUpdate {
+        recipient: AnonymousSenderTag,
+        message: Vec<u8>,
+        lane: TransmissionLane,
+        max_retransmissions: Option<u32>,
+    }
 }

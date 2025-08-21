@@ -57,7 +57,7 @@ impl TryFrom<u8> for NymMessageType {
 
 pub type PlainMessage = Vec<u8>;
 
-#[derive(Debug)]
+//#[derive(Debug)]
 pub enum NymMessage {
     Plain(PlainMessage),
     Repliable(RepliableMessage),
@@ -140,15 +140,15 @@ impl NymMessage {
         }
     }
 
-    // the message is in the format of:
-    // typ || msg
-    fn into_bytes(self) -> Vec<u8> {
-        let typ = self.typ();
+        // the message is in the format of:
+        // typ || msg
+        fn into_bytes(self) -> Vec<u8> {
+            let typ = self.typ();
 
-        std::iter::once(typ as u8)
-            .chain(self.inner_bytes())
-            .collect()
-    }
+            std::iter::once(typ as u8)
+                .chain(self.inner_bytes())
+                .collect()
+        }
 
     fn try_from_bytes(bytes: &[u8]) -> Result<Self, NymMessageError> {
         if bytes.is_empty() {
@@ -167,7 +167,7 @@ impl NymMessage {
         }
     }
 
-    fn serialized_size(&self) -> usize {
+    pub fn serialized_size(&self) -> usize {
         let inner_size = match self {
             NymMessage::Plain(msg) => msg.len(),
             NymMessage::Repliable(msg) => msg.serialized_size(),

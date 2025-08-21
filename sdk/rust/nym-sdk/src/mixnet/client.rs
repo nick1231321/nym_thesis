@@ -43,7 +43,7 @@ use url::Url;
 use zeroize::Zeroizing;
 
 // The number of surbs to include in a message by default
-const DEFAULT_NUMBER_OF_SURBS: u32 = 10;
+const DEFAULT_NUMBER_OF_SURBS: u32 = 4;
 
 #[derive(Default)]
 pub struct MixnetClientBuilder<S: MixnetClientStorage = Ephemeral> {

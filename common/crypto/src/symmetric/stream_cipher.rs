@@ -108,8 +108,12 @@ pub fn decrypt_in_place<C>(key: &CipherKey<C>, iv: &IV<C>, data: &mut [u8])
 where
     C: StreamCipher + KeyIvInit,
 {
+   // println!("String encrypted: {}", String::from_utf8_lossy(data));
+
     let mut cipher = C::new(key, iv);
-    cipher.apply_keystream(data)
+    cipher.apply_keystream(data);
+//println!("String decrypted: {}", String::from_utf8_lossy(data));
+
 }
 
 #[cfg(test)]

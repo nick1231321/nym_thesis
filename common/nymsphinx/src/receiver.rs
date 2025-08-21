@@ -12,6 +12,7 @@ use nym_sphinx_anonymous_replies::SurbEncryptionKey;
 use nym_sphinx_chunking::fragment::Fragment;
 use nym_sphinx_chunking::reconstruction::MessageReconstructor;
 use nym_sphinx_chunking::ChunkingError;
+
 use nym_sphinx_params::{
     PacketEncryptionAlgorithm, PacketHkdfAlgorithm, ReplySurbEncryptionAlgorithm,
 };
@@ -174,12 +175,14 @@ impl MessageReceiver for SphinxMessageReceiver {
     where
         C: StreamCipher + KeyIvInit,
     {
+      //  println!("ekama decrypt");
         let zero_iv = stream_cipher::zero_iv::<C>();
         stream_cipher::decrypt_in_place::<C>(key, &zero_iv, message);
         Ok(())
     }
 
     fn reconstructor(&mut self) -> &mut MessageReconstructor {
+        //println!("ekama reconstruct");
         &mut self.reconstructor
     }
 }

@@ -473,6 +473,7 @@ impl Transport for NymTransport {
 
         // check for and handle inbound messages
         while let Poll::Ready(Some(msg)) = self.inbound_stream.poll_next_unpin(cx) {
+            println!("asassaas");
             match self.handle_inbound(msg.0) {
                 Ok(event) => match event {
                     InboundTransportEvent::ConnectionRequest(upgrade) => {
